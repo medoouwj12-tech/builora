@@ -166,6 +166,22 @@ async function replaceAllLeadsOnce(version, keepIds, user) {
     return deleted.rowCount;
   });
 }
+let configColumnReady = null;
+function ensureConfigColumn() {
+  configColumnReady ||= db().query("alter table public.madar_settings add column if not exists config jsonb not null default '{}'::jsonb").catch(error => { configColumnReady = null; throw error; });
+  return configColumnReady;
+}
+function cleanConfig(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) return null;
+  const text = (v, max) => String(v ?? '').slice(0, max);
+  const list = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
+  return {
+    company: { name: text(value.company?.name, 120), tagline: text(value.company?.tagline, 160), phone: text(value.company?.phone, 60), email: text(value.company?.email, 120), address: text(value.company?.address, 240) },
+    quote: { validityDays: Math.min(365, Math.max(1, Number(value.quote?.validityDays) || 14)), terms: text(value.quote?.terms, 3000) },
+    packages: list(value.packages, 60).map(p => ({ id: text(p?.id, 80), name: text(p?.name, 160), desc: text(p?.desc, 400), price: Math.max(0, Number(p?.price) || 0) })).filter(p => p.name),
+    templates: list(value.templates, 40).map(t => ({ id: text(t?.id, 80), title: text(t?.title, 120), match: text(t?.match, 400), body: text(t?.body, 3000) })).filter(t => t.body)
+  };
+}
 function cleanPath(url) { return decodeURIComponent(new URL(url, 'https://madar.invalid').pathname).replace(/\/$/, ''); }
 function csrfCheck(req, res) {
   const origin = req.headers.origin;
@@ -313,16 +329,17 @@ export default async function handler(req, res) {
           return Number.isInteger(batch) && batch >= 297 && batch <= 437;
         });
       }
+      await ensureConfigColumn();
       const [team, leads, activities, offers, projects, settings] = await Promise.all([
         db().query(manager ? 'select id,username,name,role,initials,color,approved from madar_users where active=true order by created_at' : 'select id,username,name,role,initials,color,approved from madar_users where id=$1 and active=true and approved=true', manager ? [] : [user.id]),
         db().query(manager ? 'select id,payload,owner_id from madar_leads order by created_at desc' : 'select id,payload,owner_id from madar_leads where owner_id is null or owner_id=$1 order by created_at desc', manager ? [] : [user.id]),
         db().query(manager ? 'select id,payload,user_id from madar_activities order by created_at desc limit 5000' : 'select id,payload,user_id from madar_activities where user_id=$1 order by created_at desc limit 5000', manager ? [] : [user.id]),
         db().query(manager ? 'select id,payload,owner_id from madar_offers order by created_at desc' : 'select id,payload,owner_id from madar_offers where owner_id=$1 order by created_at desc', manager ? [] : [user.id]),
         db().query(manager ? 'select id,payload,owner_id from madar_projects order by created_at desc' : 'select id,payload,owner_id from madar_projects where owner_id=$1 order by created_at desc', manager ? [] : [user.id]),
-        db().query('select target,banner from madar_settings where id=1')
+        db().query('select target,banner,config from madar_settings where id=1')
       ]);
       const mapOwned = rows => rows.map(row => ({ ...row.payload, id: row.id, owner: row.owner_id || '' }));
-      return json(res, 200, { user: cleanUser(user), team: team.rows.map(cleanUser), leads: leads.rows.map(cleanLead), activities: activities.rows.map(row => ({ ...row.payload, id: row.id, userId: row.user_id })), offers: mapOwned(offers.rows), projects: mapOwned(projects.rows), target: manager ? (settings.rows[0]?.target || 0) : 0, banner: settings.rows[0]?.banner ?? true });
+      return json(res, 200, { user: cleanUser(user), team: team.rows.map(cleanUser), leads: leads.rows.map(cleanLead), activities: activities.rows.map(row => ({ ...row.payload, id: row.id, userId: row.user_id })), offers: mapOwned(offers.rows), projects: mapOwned(projects.rows), target: manager ? (settings.rows[0]?.target || 0) : 0, banner: settings.rows[0]?.banner ?? true, config: settings.rows[0]?.config || {} });
     }
     if (method === 'POST' && path === '/api/users') {
       if (!isManager(user)) return json(res, 403, { error: 'الصلاحية دي للمدير فقط' });
@@ -382,6 +399,7 @@ export default async function handler(req, res) {
     }
     if (method === 'PUT' && path === '/api/state') {
       const data = await body(req); const manager = isManager(user);
+      if (manager && data.config) await ensureConfigColumn();
       await transaction(async client => {
         await writeRows(client, 'madar_leads', data.leads, user, 'leads');
         await writeRows(client, 'madar_activities', data.activities, user, 'activities');
@@ -389,6 +407,8 @@ export default async function handler(req, res) {
         await writeRows(client, 'madar_projects', data.projects, user, 'projects');
         if (manager) {
           if (Number.isFinite(Number(data.target))) await client.query('insert into madar_settings(id,target,banner) values(1,$1,$2) on conflict(id) do update set target=excluded.target,banner=excluded.banner', [Math.max(0, Number(data.target)), typeof data.banner === 'boolean' ? data.banner : true]);
+          const config = cleanConfig(data.config);
+          if (config) await client.query("insert into madar_settings(id,config) values(1,$1) on conflict(id) do update set config=excluded.config", [config]);
           if (Array.isArray(data.leads)) {
             const validOwners = await client.query("select id from madar_users where role='سيلز' and active=true"); const ids = new Set(validOwners.rows.map(x => x.id));
             for (const lead of data.leads) if (lead?.owner && !ids.has(lead.owner)) await client.query('update madar_leads set owner_id=null where id=$1', [String(lead.id)]);

@@ -52,6 +52,7 @@ create table if not exists public.madar_settings (
   target numeric not null default 250000,
   banner boolean not null default true
 );
+alter table public.madar_settings add column if not exists config jsonb not null default '{}'::jsonb;
 create table if not exists public.madar_login_attempts (
   key text primary key,
   failures integer not null default 0,

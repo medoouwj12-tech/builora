@@ -125,7 +125,7 @@ async function api(req, res, url) {
       activities: manager ? db.activities : db.activities.filter(a => a.userId === user.id),
       offers: manager ? db.offers : db.offers.filter(o => o.owner === user.id),
       projects: manager ? db.projects : db.projects.filter(p => p.owner === user.id),
-      target: manager ? db.target : 0, banner: db.banner
+      target: manager ? db.target : 0, banner: db.banner, config: db.config || {}
     });
   }
   if (method === 'POST' && url.pathname === '/api/users') {
@@ -166,6 +166,7 @@ async function api(req, res, url) {
       if (Array.isArray(body.projects)) db.projects = body.projects;
       if (Number.isFinite(Number(body.target))) db.target = Math.max(0, Number(body.target));
       if (typeof body.banner === 'boolean') db.banner = body.banner;
+      if (body.config && typeof body.config === 'object' && !Array.isArray(body.config) && Object.keys(body.config).length) db.config = body.config;
     } else {
       db.leads = mergeById(db.leads, body.leads, (item, old) => validWhatsAppLead(item) && (old ? old.owner === user.id && item.owner === user.id : item.owner === user.id));
       db.activities = mergeById(db.activities, body.activities, item => item.userId === user.id);
